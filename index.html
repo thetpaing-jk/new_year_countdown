@@ -18,9 +18,13 @@ section{width:2em}small{display:block;font:500 clamp(9px,1.4vmin,15px) Arial;let
 #show{margin-top:5vh;pointer-events:auto}svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round}
 #show svg{color:#ffdc93}#wish{font:italic min(6vw,5vh) Georgia;color:#fff1d6}
 @media(max-height:530px){button{height:36px}#show{margin-top:3vh}header{top:2%}}
+#sound{margin-left:auto;margin-right:10px;padding:0 14px;height:42px;font-size:13px}
+#sound[aria-pressed=true]{background:#ffdb98;color:#17112f}
+#sound[aria-pressed=true] .mute,#sound[aria-pressed=false] .waves{display:none}
+@media(max-width:370px){.brand{letter-spacing:1px;gap:4px;font-size:10px}#sound{padding:0 8px}}
 </style>
 <canvas id="sky"></canvas><canvas id="effects"></canvas>
-<header><div class="brand"><span>✴</span>MIDNIGHT</div><button id="full" aria-label="Toggle fullscreen"><svg viewBox="0 0 24 24"><path d="M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15"/></svg></button></header>
+<header><div class="brand"><span>✴</span>MIDNIGHT</div><button id="sound" aria-pressed="false" aria-label="Sound"><svg viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3Z"/><path class="mute" d="m17 10 5 5m0-5-5 5"/><path class="waves" d="M16 9q3 3 0 6m3-9q6 6 0 12"/></svg><span>Sound off</span></button><button id="full" aria-label="Toggle fullscreen"><svg viewBox="0 0 24 24"><path d="M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15"/></svg></button></header>
 <main><h2 id="headline">Countdown to</h2><h1>2027</h1>
 <div id="clock" role="timer"><section><bdi>00</bdi><small>Days</small></section><i>:</i><section><bdi>00</bdi><small>Hours</small></section><i>:</i><section><bdi>00</bdi><small>Minutes</small></section><i>:</i><section><bdi>00</bdi><small>Seconds</small></section></div>
 <div id="wish" hidden>Cheers to new beginnings!</div>
@@ -50,7 +54,68 @@ function resize(){
 }
 resize();onresize=resize;
 const colors=['#ffb551','#ff7899','#b399ff','#ffdc8c','#7bdcff'];
+const sound=$('#sound');
+let ac,master,noise,enabled=false,previous=-1,lastBoom=-1;
+function initAudio(){
+ ac=new (window.AudioContext||window.webkitAudioContext)();
+ master=ac.createGain();
+ master.connect(ac.createDynamicsCompressor()).connect(ac.destination);
+ noise=ac.createBuffer(1,ac.sampleRate*1.5,ac.sampleRate);
+ const data=noise.getChannelData(0);
+ for(let i=0;i<data.length;i++)data[i]=rand()*2-1;
+}
+function envelope(source,t,peak,length){
+ const g=ac.createGain();
+ g.gain.setValueAtTime(0,t);
+ g.gain.linearRampToValueAtTime(peak,t+.007);
+ g.gain.exponentialRampToValueAtTime(.0001,t+length);
+ source.connect(g).connect(master);
+}
+function beep(seconds){
+ if(!enabled)return;
+ const osc=ac.createOscillator(),t=ac.currentTime;
+ osc.frequency.value=seconds<=3?1050:760;
+ envelope(osc,t,.17,.19);
+ osc.start(t);osc.stop(t+.2);
+}
+function boom(){
+ if(!enabled||ac.currentTime-lastBoom<.16)return;
+ const t=lastBoom=ac.currentTime;
+ const bass=ac.createOscillator();
+ bass.frequency.setValueAtTime(150,t);
+ bass.frequency.exponentialRampToValueAtTime(38,t+.28);
+ envelope(bass,t,.34,.65);bass.start(t);bass.stop(t+.66);
+ for(const delay of [0,.13,.27]){
+  const src=ac.createBufferSource(),filter=ac.createBiquadFilter();
+  src.buffer=noise;src.connect(filter);
+  filter.frequency.setValueAtTime(delay?650:3400,t+delay);
+  filter.frequency.exponentialRampToValueAtTime(125,t+delay+.38);
+  envelope(filter,t+delay,delay?.22:.66,delay?1.1:.72);
+  src.start(t+delay,rand()*.25,1.15);
+ }
+}
+function greet(){
+ if(!enabled||!window.speechSynthesis)return;
+ const voice=new SpeechSynthesisUtterance('Happy New Year!');
+ voice.lang='en-US';voice.pitch=1.15;voice.rate=.93;
+ speechSynthesis.cancel();speechSynthesis.speak(voice);
+}
+sound.onclick=async()=>{
+ try{
+  if(!ac)initAudio();
+  if(enabled){
+   enabled=false;master.gain.value=0;
+   window.speechSynthesis?.cancel();
+  }else{
+   await ac.resume();master.gain.value=.65;enabled=true;
+   if(party)greet();else beep(10);
+  }
+  sound.setAttribute('aria-pressed',String(enabled));
+  $('#sound span').textContent=enabled?'Sound on':'Sound off';
+ }catch{ $('#sound span').textContent='Retry sound' }
+};
 function burst(x,y,size,color){
+ boom();
  let speed=size*2.45;
  for(let j=0;j<150;j++){
  let a=rand()*TAU,v=speed*Math.sqrt(1-rand()**2);
@@ -80,7 +145,9 @@ const target=new Date(2027,0,1).getTime(),digits=document.querySelectorAll('bdi'
 function tick(){
  let s=Math.max(0,Math.ceil((target-Date.now())/1000));
  [Math.floor(s/86400),Math.floor(s/3600)%24,Math.floor(s/60)%60,s%60].forEach((v,i)=>digits[i].textContent=String(v).padStart(2,'0'));
- if(!s&&!party){party=true;$('#headline').textContent='Happy New Year';$('#clock').style.display='none';$('#wish').hidden=false;$('#show span').textContent='Launch fireworks';volley();burst(w/2,h*.23,u*.25,colors[3])}
+ if(s!==previous&&s>0&&s<=10)beep(s);
+ previous=s;
+ if(!s&&!party){party=true;greet();$('#headline').textContent='Happy New Year';$('#clock').style.display='none';$('#wish').hidden=false;$('#show span').textContent='Launch fireworks';volley();burst(w/2,h*.23,u*.25,colors[3])}
 }
 tick();setInterval(tick,150);document.addEventListener('visibilitychange',tick);
 $('#show').onclick=()=>{preview=performance.now()+7000;volley();next=0};
